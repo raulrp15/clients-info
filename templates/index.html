@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Buscador de Negocios - Sevilla</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>Buscador de Negocios Locales</h1>
+    <p>Encuentra pequeñas empresas en Sevilla que no tienen página web</p>
+  </header>
+
+  <div class="search-card">
+    <form id="search-form" autocomplete="off">
+      <div class="form-row">
+        <div class="form-group">
+          <label for="business_type">Tipo de negocio</label>
+          <input type="text" id="business_type" name="business_type"
+                 placeholder="ej. restaurantes, peluquerías, talleres..."
+                 required>
+        </div>
+        <div class="form-group">
+          <label for="location">Ubicación</label>
+          <input type="text" id="location" name="location" value="Sevilla">
+        </div>
+        <button type="submit" id="search-btn">Buscar</button>
+      </div>
+    </form>
+    <p class="api-note">
+      Sin API Key usa scraping de Google. Para más precisión,
+      configura <code>GOOGLE_PLACES_API_KEY</code> en <code>.env</code>
+      (ver <code>.env.example</code>).
+    </p>
+  </div>
+
+  <div id="loading" class="loading">
+    <div class="spinner"></div>
+    <p>Buscando negocios en Sevilla...</p>
+  </div>
+
+  <div id="results"></div>
+  <div id="error" class="error-msg" style="display:none"></div>
+</div>
+
+<script>
+const form = document.getElementById('search-form');
+const searchBtn = document.getElementById('search-btn');
+const loading = document.getElementById('loading');
+const resultsDiv = document.getElementById('results');
+const errorDiv = document.getElementById('error');
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+
+  const businessType = document.getElementById('business_type').value.trim();
+  const location = document.getElementById('location').value.trim() || 'Sevilla';
+
+  if (!businessType) return;
+
+  searchBtn.disabled = true;
+  loading.classList.add('active');
+  resultsDiv.innerHTML = '';
+  errorDiv.style.display = 'none';
+
+  try {
+    const resp = await fetch('/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ business_type: businessType, location }),
+    });
+
+    if (!resp.ok) {
+      const err = await resp.json();
+      showError(err.error || 'Error en la búsqueda');
+      return;
+    }
+
+    const data = await resp.json();
+    renderResults(data, businessType, location);
+  } catch (err) {
+    showError('Error de conexión: ' + err.message);
+  } finally {
+    searchBtn.disabled = false;
+    loading.classList.remove('active');
+  }
+});
+
+function showError(msg) {
+  errorDiv.textContent = msg;
+  errorDiv.style.display = 'block';
+}
+
+function renderResults(data, businessType, location) {
+  if (data.error) {
+    showError(data.error);
+    return;
+  }
+
+  const resultados = data.resultados || [];
+  const errores = data.errores || [];
+  const sinWeb = data.sin_web || 0;
+  const conWeb = data.con_web || 0;
+
+  if (resultados.length === 0) {
+    resultsDiv.innerHTML = `
+      <div class="no-results">
+        <p><strong>No se encontraron resultados</strong></p>
+        <p style="margin-top:0.5rem;color:#9ca3af;font-size:0.9rem;">
+          Prueba con otro tipo de negocio o ubicación.
+        </p>
+        ${errores.length ? `<div style="margin-top:1rem;font-size:0.8rem;color:#ef4444;">${errores.map(e => '<p>⚠ ' + e + '</p>').join('')}</div>` : ''}
+      </div>`;
+    return;
+  }
+
+  let html = '';
+
+  html += `
+  <div class="stats">
+    <div class="stat-card">
+      <div class="stat-value">${resultados.length}</div>
+      <div class="stat-label">Total encontrados</div>
+    </div>
+    <div class="stat-card highlight">
+      <div class="stat-value">${sinWeb}</div>
+      <div class="stat-label">Sin página web</div>
+    </div>
+    <div class="stat-card success">
+      <div class="stat-value">${conWeb}</div>
+      <div class="stat-label">Con página web</div>
+    </div>
+  </div>`;
+
+  if (errores.length) {
+    html += `<div style="font-size:0.8rem;color:#9ca3af;margin-bottom:0.75rem;">`;
+    errores.forEach(e => { html += `<p>⚠ ${e}</p>`; });
+    html += `</div>`;
+  }
+
+  html += `
+  <div class="results-header">
+    <h2>Resultados para "${data.busqueda || (businessType + ' en ' + location)}"</h2>
+    <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+      <button class="btn-filter active" data-filter="all" onclick="filterResults('all')">Todos</button>
+      <button class="btn-filter" data-filter="sinweb" onclick="filterResults('sinweb')">Sin web</button>
+      <button class="btn-export" onclick="exportCSV()">Exportar CSV</button>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Nombre</th>
+        <th>Contacto</th>
+        <th>Web</th>
+        <th>Fuente</th>
+      </tr>
+    </thead>
+    <tbody id="results-tbody">
+  `;
+
+  resultados.forEach((b, i) => {
+    const hasWeb = b.has_website;
+    const rowClass = !hasWeb ? 'sin-web' : '';
+    const badgeClass = hasWeb ? 'badge-yes' : 'badge-no';
+    const badgeText = hasWeb ? 'Tiene web' : 'Sin web';
+    const website = hasWeb ? `<a href="${b.website}" target="_blank" rel="noopener" style="color:#3b82f6;font-size:0.85rem;">${b.website.replace(/^https?:\/\//, '').substring(0, 30)}</a>` : '<span style="color:#9ca3af;">—</span>';
+    const phone = b.phone ? `<strong>Tel:</strong> ${b.phone}<br>` : '';
+    const email = b.email ? `<strong>Email:</strong> ${b.email}<br>` : '';
+    const addr = b.address ? `<strong>Dir:</strong> ${b.address}` : '';
+    const ratingText = b.rating ? `<br><span style="color:#f59e0b;">★ ${b.rating}</span>` + (b.total_ratings ? ` (${b.total_ratings})` : '') : '';
+
+    html += `
+      <tr class="${rowClass}" data-hasweb="${hasWeb}">
+        <td><strong>${b.name}</strong>${ratingText}</td>
+        <td class="contact-info">${phone}${email}${addr}</td>
+        <td><span class="badge ${badgeClass}">${badgeText}</span><br>${website}</td>
+        <td><span class="source-label">${b.source || '—'}</span></td>
+      </tr>`;
+  });
+
+  html += `
+    </tbody>
+  </table>
+  </div>`;
+
+  resultsDiv.innerHTML = html;
+  window._currentData = resultados;
+}
+
+function filterResults(filter) {
+  document.querySelectorAll('.btn-filter').forEach(b => b.classList.remove('active'));
+  document.querySelector(`.btn-filter[data-filter="${filter}"]`).classList.add('active');
+
+  document.querySelectorAll('#results-tbody tr').forEach(row => {
+    if (filter === 'all') {
+      row.style.display = '';
+    } else if (filter === 'sinweb') {
+      row.style.display = row.dataset.hasweb === 'false' ? '' : 'none';
+    }
+  });
+}
+
+function exportCSV() {
+  if (!window._currentData || !window._currentData.length) return;
+
+  fetch('/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resultados: window._currentData }),
+  })
+  .then(resp => resp.blob())
+  .then(blob => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'resultados.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+}
+</script>
+</body>
+</html>
